@@ -115,20 +115,62 @@ export const TimelineViewport: React.FC<TimelineViewportProps> = ({
           </motion.div>
         </AnimatePresence>
 
-        {/* Reality Shift Flash Overlay */}
+        {/* Dynamic Past-to-Future Consequence Aura */}
+        {!isPast && causalUnlocked && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.6 }}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[5] bg-[radial-gradient(circle_at_52%_44%,rgba(34,211,238,0.28),rgba(139,92,246,0.12)_42%,transparent_72%)]"
+          />
+        )}
+
+        {/* Subtle Temporal Scanline Sweep */}
+        <div
+          aria-hidden="true"
+          className={`temporal-scanline pointer-events-none absolute inset-x-0 top-0 z-[6] h-20 opacity-20 ${
+            isPast
+              ? 'bg-gradient-to-b from-transparent via-cyan-400/50 to-transparent'
+              : 'bg-gradient-to-b from-transparent via-violet-400/50 to-transparent'
+          }`}
+        />
+
+        {/* Reality Shift Ripple & Flash Overlay */}
         <AnimatePresence>
           {isShifting && (
             <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 0.65 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 0.72, scale: 1.04 }}
+              exit={{ opacity: 0, scale: 1.08 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               className={`pointer-events-none absolute inset-0 z-20 ${
                 isPast
-                  ? 'bg-gradient-to-r from-cyan-400/35 via-white/25 to-violet-500/35'
-                  : 'bg-gradient-to-r from-violet-500/35 via-white/25 to-cyan-400/35'
+                  ? 'bg-gradient-to-r from-cyan-400/40 via-white/25 to-violet-500/40'
+                  : 'bg-gradient-to-r from-violet-500/40 via-white/25 to-cyan-400/40'
               }`}
             />
+          )}
+        </AnimatePresence>
+
+        {/* Live Past-to-Future Consequence Banner */}
+        <AnimatePresence>
+          {!isPast && causalUnlocked && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="pointer-events-none absolute left-4 top-4 z-10 inline-flex items-center gap-2 rounded-lg border border-cyan-400/40 bg-slate-950/80 px-3 py-1.5 text-xs font-medium text-cyan-200 backdrop-blur-md"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+              <span>
+                {level.id === 1
+                  ? 'Past Echo: Spire Powered by 2089 Breaker'
+                  : level.id === 2
+                    ? 'Past Echo: Prism Stabilized by 2089 Cryo Valve'
+                    : 'Past Echo: Black Box Preserved by 2089 Mirror'}
+              </span>
+            </motion.div>
           )}
         </AnimatePresence>
 

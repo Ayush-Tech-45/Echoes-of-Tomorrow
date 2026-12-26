@@ -62,6 +62,9 @@ export interface MissionBriefing {
   briefing: string;
   transmission: string;
   anomalyModifier: string;
+  recommendedDifficulty?: AdaptiveDifficultyTier;
+  difficultyReason?: string;
+  timerDeltaSeconds?: number;
   aiPowered: boolean;
   modelUsed: string;
 }
@@ -114,3 +117,31 @@ export interface AiStatusInfo {
   checkedAt: string | null;
   reason: string | null;
 }
+
+export type AdaptiveDifficultyTier = 'forgiving' | 'standard' | 'intense';
+
+export interface DifficultyProfile {
+  tier: AdaptiveDifficultyTier;
+  wrongAttemptDamage: number;
+  hintEnergyCost: number;
+  reason: string;
+}
+
+export type ParadoxMood = 'mocking' | 'calculating' | 'intrigued' | 'desperate' | 'enraged';
+
+export interface SessionMemory {
+  mistakes: number;
+  hintsUsed: number;
+  shiftsCount: number;
+  puzzlesSolved: number;
+  riskyChoices: number;
+  safeChoices: number;
+  causalActions: string[];
+  recentMistakes: string[];
+  solvedPuzzles: string[];
+  recentDecisions: string[];
+  bossHits: number;
+  bossMisses: number;
+  paradoxSeenLines: string[];
+}
+

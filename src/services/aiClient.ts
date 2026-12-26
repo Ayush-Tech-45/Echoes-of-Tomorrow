@@ -4,6 +4,8 @@ import type {
   EndingReport,
   EndingType,
   MissionBriefing,
+  ParadoxMood,
+  SessionMemory,
   StoryEvent,
   Timeline,
 } from '../types/game';
@@ -104,6 +106,7 @@ export async function fetchMissionBriefing(params: {
   previousDecisions: string[];
   score: number;
   health: number;
+  sessionMemory?: SessionMemory;
 }): Promise<MissionBriefing> {
   try {
     return await postJson<MissionBriefing>('/api/ai/mission', params);
@@ -113,6 +116,9 @@ export async function fetchMissionBriefing(params: {
       briefing: params.objective,
       transmission: 'Signal interference across the rift—explore both Past and Future to proceed.',
       anomalyModifier: 'Reality shifts consume 10 energy.',
+      recommendedDifficulty: 'standard',
+      difficultyReason: 'Standard timeline pressure active.',
+      timerDeltaSeconds: 0,
       aiPowered: false,
       modelUsed: 'offline-fallback',
     };
@@ -127,6 +133,7 @@ export async function fetchAiReaction(params: {
   health: number;
   energy: number;
   score: number;
+  sessionMemory?: SessionMemory;
 }): Promise<{ message: string; tone: 'neutral' | 'positive' | 'warning' | 'paradox'; aiPowered: boolean }> {
   try {
     return await postJson('/api/ai/response', {
@@ -154,6 +161,7 @@ export async function fetchAiHint(params: {
   health: number;
   energy: number;
   score: number;
+  sessionMemory?: SessionMemory;
 }): Promise<{ message: string; focusTimeline: Timeline; aiPowered: boolean }> {
   try {
     return await postJson('/api/ai/response', {
@@ -178,6 +186,7 @@ export async function fetchStoryEvent(params: {
   health: number;
   energy: number;
   score: number;
+  sessionMemory?: SessionMemory;
 }): Promise<StoryEvent> {
   try {
     return await postJson<StoryEvent>('/api/ai/response', {
@@ -207,6 +216,7 @@ export async function resolveStoryEventChoice(params: {
   health: number;
   energy: number;
   score: number;
+  sessionMemory?: SessionMemory;
 }): Promise<{
   outcome: string;
   healthDelta: number;
@@ -225,6 +235,7 @@ export async function resolveStoryEventChoice(params: {
       health: params.health,
       energy: params.energy,
       score: params.score,
+      sessionMemory: params.sessionMemory,
     });
   } catch {
     return params.choiceId === 'a'
@@ -258,7 +269,14 @@ export async function fetchBossReaction(params: {
   energy: number;
   score: number;
   recentDecisions?: string[];
-}): Promise<{ message: string; paradoxTaunt: string; aiPowered: boolean }> {
+  sessionMemory?: SessionMemory;
+}): Promise<{
+  message: string;
+  paradoxTaunt: string;
+  paradoxMood: ParadoxMood;
+  observedTrait: string;
+  aiPowered: boolean;
+}> {
   try {
     return await postJson('/api/ai/response', {
       actionType: 'boss_turn',
@@ -270,11 +288,15 @@ export async function fetchBossReaction(params: {
       ? {
           message: 'A massive obsidian ring fractures, destabilizing The Paradox core.',
           paradoxTaunt: '"You carry fragments of a city that should not remember."',
+          paradoxMood: 'intrigued',
+          observedTrait: 'Cross-timeline recall',
           aiPowered: false,
         }
       : {
           message: 'The Paradox deflects your strike with a wave of temporal backlash.',
           paradoxTaunt: '"Wrong era. Wrong memory. Try again before time runs out."',
+          paradoxMood: 'mocking',
+          observedTrait: 'Mistimed countermeasure',
           aiPowered: false,
         };
   }
@@ -288,6 +310,7 @@ export async function fetchEndingNarrative(params: {
   decisions: string[];
   discoveredCluesCount: number;
   health: number;
+  sessionMemory?: SessionMemory;
 }): Promise<EndingReport> {
   try {
     return await postJson<EndingReport>('/api/ai/ending', params);

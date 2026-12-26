@@ -1,8 +1,8 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 import { RotateCcw, Award, Clock, Puzzle, GitBranch } from 'lucide-react';
 import { ASSETS } from '../data/gameData';
-import type { DecisionRecord, EndingReport } from '../types/game';
+import type { AdaptiveDifficultyTier, DecisionRecord, EndingReport } from '../types/game';
 import { ParticleField } from './ParticleField';
 
 interface ResultsScreenProps {
@@ -13,6 +13,9 @@ interface ResultsScreenProps {
   puzzlesSolved: number;
   bossDefeated: boolean;
   decisions: DecisionRecord[];
+  difficultyTier?: AdaptiveDifficultyTier;
+  mistakesCount?: number;
+  shiftsCount?: number;
   onPlayAgain: () => void;
 }
 
@@ -31,8 +34,12 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   puzzlesSolved,
   bossDefeated,
   decisions,
+  difficultyTier = 'standard',
+  mistakesCount = 0,
+  shiftsCount = 0,
   onPlayAgain,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const endingType = ending?.endingType ?? 'Reality Destroyed';
   const accentColor =
     endingType === 'Timeline Restored'
@@ -51,6 +58,13 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   const backdrop =
     endingType === 'Timeline Restored' ? ASSETS.introBackdrop : ASSETS.bossArena;
 
+  const difficultyLabel =
+    difficultyTier === 'forgiving'
+      ? 'Forgiving'
+      : difficultyTier === 'intense'
+        ? 'Intense'
+        : 'Calibrated';
+
   return (
     <div className="relative flex min-h-screen w-full items-center justify-center overflow-hidden bg-[#060913] px-4 py-10 sm:px-8">
       <div className="absolute inset-0">
@@ -62,6 +76,61 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
         />
         <div className="absolute inset-0 bg-gradient-to-t from-[#060913] via-[#060913]/80 to-[#060913]/65" />
       </div>
+
+      {/* Distinct Cinematic Ending Atmosphere */}
+      {endingType === 'Timeline Restored' && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_48%,rgba(34,211,238,0.22),rgba(16,185,129,0.1)_38%,transparent_72%)]" />
+          <motion.div
+            initial={{ scale: 0.75, opacity: 0.45 }}
+            animate={
+              prefersReducedMotion
+                ? { scale: 1, opacity: 0.25 }
+                : { scale: [0.85, 1.45, 0.85], opacity: [0.32, 0.08, 0.32] }
+            }
+            transition={{ duration: 7, repeat: Infinity, ease: 'easeInOut' }}
+            className="absolute left-1/2 top-1/2 h-[540px] w-[540px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-300/35"
+          />
+        </div>
+      )}
+
+      {endingType === 'Eternal Paradox' && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden">
+          <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,rgba(139,92,246,0.24),transparent_68%)]" />
+          <svg viewBox="-260 -260 520 520" className="h-[580px] w-[580px] opacity-35">
+            <motion.g
+              animate={prefersReducedMotion ? undefined : { rotate: 360 }}
+              transition={{ duration: 48, repeat: Infinity, ease: 'linear' }}
+              style={{ transformOrigin: '0px 0px' }}
+            >
+              <circle cx="0" cy="0" r="175" fill="none" stroke="rgba(167,139,250,0.6)" strokeWidth="1.5" strokeDasharray="28 16" />
+            </motion.g>
+            <motion.g
+              animate={prefersReducedMotion ? undefined : { rotate: -360 }}
+              transition={{ duration: 36, repeat: Infinity, ease: 'linear' }}
+              style={{ transformOrigin: '0px 0px' }}
+            >
+              <circle cx="0" cy="0" r="220" fill="none" stroke="rgba(34,211,238,0.45)" strokeWidth="1.2" strokeDasharray="10 14 48 14" />
+            </motion.g>
+          </svg>
+        </div>
+      )}
+
+      {endingType === 'Reality Destroyed' && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_46%,rgba(244,63,94,0.2),rgba(88,28,135,0.22)_46%,rgba(6,9,19,0.75)_80%)]" />
+          <motion.svg
+            viewBox="0 0 1200 720"
+            className="h-full w-full opacity-25"
+            animate={prefersReducedMotion ? undefined : { opacity: [0.18, 0.32, 0.18] }}
+            transition={{ duration: 3.6, repeat: Infinity, ease: 'easeInOut' }}
+            preserveAspectRatio="xMidYMid slice"
+          >
+            <path d="M260 0 L310 190 L285 330 L390 520 L355 720" fill="none" stroke="#fb7185" strokeWidth="2" />
+            <path d="M890 0 L835 180 L905 360 L795 540 L840 720" fill="none" stroke="#c084fc" strokeWidth="1.6" />
+          </motion.svg>
+        </div>
+      )}
 
       <ParticleField mode={endingType === 'Timeline Restored' ? 'PAST' : 'FUTURE'} />
 
@@ -153,9 +222,18 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
           </div>
         </div>
 
+        {/* Quiet Session Memory Summary Line */}
+        <p className="mt-4 text-xs text-slate-400 tabular-nums">
+          Adaptive Difficulty: <span className="text-slate-200">{difficultyLabel}</span>
+          <span aria-hidden="true" className="mx-2 text-slate-600">·</span>
+          Mistakes: <span className="text-slate-200">{mistakesCount}</span>
+          <span aria-hidden="true" className="mx-2 text-slate-600">·</span>
+          Reality Shifts: <span className="text-slate-200">{shiftsCount}</span>
+        </p>
+
         {/* Decision Chronicle */}
         {decisions.length > 0 && (
-          <div className="mt-7 border-t border-slate-800/80 pt-5">
+          <div className="mt-6 border-t border-slate-800/80 pt-5">
             <h2 className="text-sm font-semibold text-white">Timeline Decisions Chronicle</h2>
             <div className="mt-3 max-h-44 space-y-2 overflow-y-auto pr-1">
               {decisions.map((decision) => (
@@ -195,3 +273,4 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
     </div>
   );
 };
+

@@ -7,14 +7,18 @@ import {
   SHIFT_ENERGY_COST,
 } from './data/gameData';
 import type {
+  AdaptiveDifficultyTier,
   AiStatusInfo,
   DecisionRecord,
+  DifficultyProfile,
   EndingReport,
   EndingType,
   GameScreen,
   HotspotClue,
   MissionBriefing,
   NarrativeEntry,
+  ParadoxMood,
+  SessionMemory,
   StoryEvent,
   StoryEventChoice,
   Timeline,
@@ -43,6 +47,52 @@ import { ResultsScreen } from './components/ResultsScreen';
 function makeTimestamp(): string {
   const now = new Date();
   return `${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+}
+
+function createInitialSessionMemory(): SessionMemory {
+  return {
+    mistakes: 0,
+    hintsUsed: 0,
+    shiftsCount: 0,
+    puzzlesSolved: 0,
+    riskyChoices: 0,
+    safeChoices: 0,
+    causalActions: [],
+    recentMistakes: [],
+    solvedPuzzles: [],
+    recentDecisions: [],
+    bossHits: 0,
+    bossMisses: 0,
+    paradoxSeenLines: [],
+  };
+}
+
+function buildDifficultyProfile(
+  tier: AdaptiveDifficultyTier,
+  reason?: string,
+): DifficultyProfile {
+  if (tier === 'forgiving') {
+    return {
+      tier: 'forgiving',
+      wrongAttemptDamage: 10,
+      hintEnergyCost: 5,
+      reason: reason || 'Stabilizing rift pressure after recent anomalies.',
+    };
+  }
+  if (tier === 'intense') {
+    return {
+      tier: 'intense',
+      wrongAttemptDamage: 18,
+      hintEnergyCost: 10,
+      reason: reason || 'Flawless run detected — raising temporal stakes.',
+    };
+  }
+  return {
+    tier: 'standard',
+    wrongAttemptDamage: 15,
+    hintEnergyCost: HINT_ENERGY_COST,
+    reason: reason || 'Balanced timeline pressure calibrated to your pace.',
+  };
 }
 
 export function App() {
@@ -103,16 +153,57 @@ export function App() {
   const [bossNarrative, setBossNarrative] = useState(
     'Three obsidian rings orbit The Paradox. Match the vulnerable timeline and deploy your recovered Key Fragments.',
   );
+  const [paradoxMood, setParadoxMood] = useState<ParadoxMood>('calculating');
+  const [observedTrait, setObservedTrait] = useState<string | undefined>(undefined);
+  const [bossFx, setBossFx] = useState<'idle' | 'hit' | 'backlash'>('idle');
   const [isBossBusy, setIsBossBusy] = useState(false);
   const [bossDefeated, setBossDefeated] = useState(false);
+
+  // Memory-Aware AI & Adaptive Difficulty State
+  const [sessionMemory, setSessionMemory] = useState<SessionMemory>(createInitialSessionMemory);
+  const sessionMemoryRef = useRef<SessionMemory>(createInitialSessionMemory());
+  const [difficultyProfile, setDifficultyProfile] = useState<DifficultyProfile>(() =>
+    buildDifficultyProfile('standard'),
+  );
 
   // Ending State
   const [endingReport, setEndingReport] = useState<EndingReport | null>(null);
   const [isLoadingEnding, setIsLoadingEnding] = useState(false);
 
-  // Guards against stale async responses after restart or ending transition
+  // Guards against stale async responses and duplicate mission calls
   const runIdRef = useRef(0);
   const endingTriggeredRef = useRef(false);
+  const loadedMissionStagesRef = useRef<Set<number>>(new Set());
+  const bossFxTimerRef = useRef<number | null>(null);
+
+  const updateSessionMemory = useCallback(
+    (updater: (prev: SessionMemory) => SessionMemory): SessionMemory => {
+      const next = updater(sessionMemoryRef.current);
+      sessionMemoryRef.current = next;
+      setSessionMemory(next);
+      return next;
+    },
+    [],
+  );
+
+  const flashBossFx = useCallback((mode: 'hit' | 'backlash') => {
+    setBossFx(mode);
+    if (bossFxTimerRef.current !== null) {
+      window.clearTimeout(bossFxTimerRef.current);
+    }
+    bossFxTimerRef.current = window.setTimeout(() => {
+      setBossFx('idle');
+      bossFxTimerRef.current = null;
+    }, 450);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bossFxTimerRef.current !== null) {
+        window.clearTimeout(bossFxTimerRef.current);
+      }
+    };
+  }, []);
 
   const currentLevel = LEVELS[levelIndex] ?? LEVELS[0];
 
@@ -132,6 +223,15 @@ export function App() {
     return unsubscribe;
   }, [handleVerifyAi]);
 
+  // Morph ambient drone smoothly between Past (2089), Future (2247), and Boss Cathedral
+  useEffect(() => {
+    if (screen === 'PLAYING') {
+      audioEngine.setAmbientMode(timeline);
+    } else if (screen === 'BOSS') {
+      audioEngine.setAmbientMode('BOSS');
+    }
+  }, [screen, timeline]);
+
   const appendNarrative = useCallback(
     (source: NarrativeEntry['source'], text: string, tone: NarrativeEntry['tone'] = 'neutral') => {
       setNarrativeLog((prev) => [
@@ -148,17 +248,24 @@ export function App() {
     [],
   );
 
-  const recordDecision = useCallback((levelLabel: string, summary: string, impact: string) => {
-    setDecisions((prev) => [
-      ...prev,
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        levelLabel,
-        summary,
-        impact,
-      },
-    ]);
-  }, []);
+  const recordDecision = useCallback(
+    (levelLabel: string, summary: string, impact: string) => {
+      setDecisions((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          levelLabel,
+          summary,
+          impact,
+        },
+      ]);
+      updateSessionMemory((prev) => ({
+        ...prev,
+        recentDecisions: [...prev.recentDecisions.slice(-5), `${levelLabel}: ${summary}`],
+      }));
+    },
+    [updateSessionMemory],
+  );
 
   const triggerEnding = useCallback(
     async (
@@ -183,9 +290,9 @@ export function App() {
       setIsLoadingEnding(true);
 
       if (endingType === 'Reality Destroyed') {
-        audioEngine.playError();
+        audioEngine.playDefeatChord();
       } else {
-        audioEngine.playSuccess();
+        audioEngine.playVictoryFanfare();
       }
 
       const report = await fetchEndingNarrative({
@@ -196,6 +303,7 @@ export function App() {
         decisions: snapshot.decisions.map((d) => `${d.levelLabel}: ${d.summary}`),
         discoveredCluesCount: snapshot.discoveredCluesCount,
         health: snapshot.health,
+        sessionMemory: sessionMemoryRef.current,
       });
 
       if (runIdRef.current !== activeRunId) return;
@@ -215,6 +323,9 @@ export function App() {
       currentScore: number,
       currentHealth: number,
     ) => {
+      if (loadedMissionStagesRef.current.has(levelId)) return;
+      loadedMissionStagesRef.current.add(levelId);
+
       const activeRunId = runIdRef.current;
       setIsLoadingMission(true);
       const data = await fetchMissionBriefing({
@@ -225,10 +336,29 @@ export function App() {
         previousDecisions: currentDecisions.slice(-4).map((d) => d.summary),
         score: currentScore,
         health: currentHealth,
+        sessionMemory: sessionMemoryRef.current,
       });
       if (runIdRef.current !== activeRunId) return;
       setMission(data);
       setIsLoadingMission(false);
+
+      if (data.recommendedDifficulty) {
+        const tuned = buildDifficultyProfile(data.recommendedDifficulty, data.difficultyReason);
+        setDifficultyProfile(tuned);
+        if (levelId >= 2) {
+          appendNarrative(
+            'Field Log',
+            `Adaptive pacing set to ${tuned.tier.toUpperCase()}: ${tuned.reason}`,
+            tuned.tier === 'intense' ? 'paradox' : 'neutral',
+          );
+        }
+      }
+
+      if (typeof data.timerDeltaSeconds === 'number' && data.timerDeltaSeconds !== 0 && levelId >= 2) {
+        const clampedDelta = Math.max(-15, Math.min(25, Math.round(data.timerDeltaSeconds)));
+        setTimeRemaining((prev) => Math.max(30, prev + clampedDelta));
+      }
+
       appendNarrative('AI Game Master', data.briefing, 'neutral');
     },
     [appendNarrative],
@@ -238,8 +368,15 @@ export function App() {
   const startNewRun = useCallback(() => {
     runIdRef.current += 1;
     endingTriggeredRef.current = false;
+    loadedMissionStagesRef.current.clear();
+
+    const freshMemory = createInitialSessionMemory();
+    sessionMemoryRef.current = freshMemory;
+    setSessionMemory(freshMemory);
+    setDifficultyProfile(buildDifficultyProfile('standard'));
 
     audioEngine.startAmbient();
+    audioEngine.setAmbientMode('PAST');
     audioEngine.playClick();
 
     setLevelIndex(0);
@@ -268,6 +405,9 @@ export function App() {
     setBossRingsRemaining(3);
     setBossDefeated(false);
     setIsBossBusy(false);
+    setBossFx('idle');
+    setParadoxMood('calculating');
+    setObservedTrait(undefined);
     setParadoxTaunt('“You fractured time to reach this cathedral. Let us see what you remember.”');
     setBossNarrative(
       'Three obsidian rings orbit The Paradox. Match the vulnerable timeline and deploy your recovered Key Fragments.',
@@ -336,6 +476,7 @@ export function App() {
 
     const nextTimeline: Timeline = timeline === 'PAST' ? 'FUTURE' : 'PAST';
     audioEngine.playShift(nextTimeline === 'FUTURE');
+    updateSessionMemory((prev) => ({ ...prev, shiftsCount: prev.shiftsCount + 1 }));
 
     setIsShifting(true);
     setEnergy((prev) => Math.max(0, prev - SHIFT_ENERGY_COST));
@@ -344,7 +485,7 @@ export function App() {
     setActiveHotspotMessage(null);
 
     window.setTimeout(() => setIsShifting(false), 260);
-  }, [screen, energy, isShifting, timeline]);
+  }, [screen, energy, isShifting, timeline, updateSessionMemory]);
 
   // Emergency Recharge (prevents energy soft-locks cleanly by trading 15s of timer)
   const handleRechargeEnergy = useCallback(() => {
@@ -399,8 +540,13 @@ export function App() {
 
       // Causal hardware switch in PAST alters the FUTURE!
       if (hotspot.setsCausalFlag && !causalFlags.includes(hotspot.setsCausalFlag)) {
+        audioEngine.playCausalUnlock();
         setCausalFlags((prev) => [...prev, hotspot.setsCausalFlag as string]);
         setScore((prev) => prev + 100);
+        updateSessionMemory((prev) => ({
+          ...prev,
+          causalActions: [...prev.causalActions.slice(-5), hotspot.label],
+        }));
         recordDecision(
           `Level ${currentLevel.id}`,
           `Activated ${hotspot.label} in Past (2089)`,
@@ -421,6 +567,7 @@ export function App() {
           health,
           energy: Math.min(100, energy + 8),
           score: score + 60,
+          sessionMemory: sessionMemoryRef.current,
         });
         if (runIdRef.current !== activeRunId) return;
         setActiveEvent(eventData);
@@ -436,6 +583,7 @@ export function App() {
         health,
         energy: Math.min(100, energy + 8),
         score: score + 60,
+        sessionMemory: sessionMemoryRef.current,
       });
       if (runIdRef.current !== activeRunId) return;
       appendNarrative('AI Game Master', reaction.message, reaction.tone);
@@ -452,6 +600,7 @@ export function App() {
       score,
       appendNarrative,
       recordDecision,
+      updateSessionMemory,
     ],
   );
 
@@ -463,6 +612,12 @@ export function App() {
       setIsResolvingEvent(true);
 
       const activeRunId = runIdRef.current;
+      const updatedMem = updateSessionMemory((prev) => ({
+        ...prev,
+        riskyChoices: choice.id === 'a' ? prev.riskyChoices + 1 : prev.riskyChoices,
+        safeChoices: choice.id === 'b' ? prev.safeChoices + 1 : prev.safeChoices,
+      }));
+
       const result = await resolveStoryEventChoice({
         levelId: currentLevel.id,
         timeline,
@@ -472,6 +627,7 @@ export function App() {
         health,
         energy,
         score,
+        sessionMemory: updatedMem,
       });
 
       if (runIdRef.current !== activeRunId) return;
@@ -520,15 +676,22 @@ export function App() {
       score,
       recordDecision,
       appendNarrative,
+      updateSessionMemory,
     ],
   );
 
   // Request Contextual AI Hint from Cerebras
   const handleRequestHint = useCallback(async () => {
-    if (isRequestingHint || energy < HINT_ENERGY_COST) return;
+    const cost = difficultyProfile.hintEnergyCost;
+    if (isRequestingHint || energy < cost) return;
     audioEngine.playScan();
     setIsRequestingHint(true);
-    setEnergy((prev) => Math.max(0, prev - HINT_ENERGY_COST));
+    setEnergy((prev) => Math.max(0, prev - cost));
+
+    const updatedMem = updateSessionMemory((prev) => ({
+      ...prev,
+      hintsUsed: prev.hintsUsed + 1,
+    }));
 
     const levelClues = currentLevel.hotspots.filter((h) => discoveredClueIds.includes(h.id));
     const missingClues = currentLevel.hotspots
@@ -543,8 +706,9 @@ export function App() {
       discoveredClues: levelClues.map((c) => `[${c.timeline}] ${c.clueTitle}: ${c.clueText}`),
       missingClueHints: missingClues,
       health,
-      energy: Math.max(0, energy - HINT_ENERGY_COST),
+      energy: Math.max(0, energy - cost),
       score,
+      sessionMemory: updatedMem,
     });
 
     if (runIdRef.current !== activeRunId) return;
@@ -556,6 +720,7 @@ export function App() {
     appendNarrative('AI Game Master', `Hint: ${hint.message}`, 'paradox');
     setIsRequestingHint(false);
   }, [
+    difficultyProfile.hintEnergyCost,
     isRequestingHint,
     energy,
     currentLevel,
@@ -564,6 +729,7 @@ export function App() {
     health,
     score,
     appendNarrative,
+    updateSessionMemory,
   ]);
 
   // Advance after solving a level puzzle
@@ -583,6 +749,16 @@ export function App() {
       setUnlockedKeyIds((prev) =>
         prev.includes(currentLevel.keyFragmentId) ? prev : [...prev, currentLevel.keyFragmentId],
       );
+
+      updateSessionMemory((prev) => ({
+        ...prev,
+        puzzlesSolved: nextPuzzlesSolved,
+        solvedPuzzles: [...prev.solvedPuzzles.slice(-3), currentLevel.puzzleTitle],
+        recentDecisions: [
+          ...prev.recentDecisions.slice(-5),
+          `Level ${currentLevel.id}: Solved ${currentLevel.puzzleTitle} (${solutionSummary})`,
+        ],
+      }));
 
       const newDecision: DecisionRecord = {
         id: `${Date.now()}-solve`,
@@ -649,28 +825,39 @@ export function App() {
       decisions,
       levelIndex,
       loadMissionForStage,
+      updateSessionMemory,
     ],
   );
 
-  // Wrong Puzzle Attempt -> Real Consequences + AI Reaction
+  // Wrong Puzzle Attempt -> Real Adaptive Consequences + Memory-Aware AI Reaction
   const handleWrongPuzzleAttempt = useCallback(
     async (attemptLabel: string) => {
       audioEngine.playError();
-      const nextHealth = Math.max(0, health - 15);
+      const damage = difficultyProfile.wrongAttemptDamage;
+      const nextHealth = Math.max(0, health - damage);
       const nextScore = Math.max(0, score - 50);
       setHealth(nextHealth);
       setScore(nextScore);
       setTimeRemaining((prev) => Math.max(0, prev - 10));
 
+      const updatedMem = updateSessionMemory((prev) => ({
+        ...prev,
+        mistakes: prev.mistakes + 1,
+        recentMistakes: [
+          ...prev.recentMistakes.slice(-4),
+          `L${currentLevel.id} ${currentLevel.puzzleTitle} (${attemptLabel})`,
+        ],
+      }));
+
       recordDecision(
         `Level ${currentLevel.id}`,
         `Failed ${currentLevel.puzzleTitle} (${attemptLabel})`,
-        '-15 HP · -10s · -50 PTS',
+        `-${damage} HP · -10s · -50 PTS`,
       );
 
       setPuzzleFeedback({
         type: 'error',
-        message: 'Temporal rejection! Wrong solution (-15 Health, -10s). Check both Past and Future clues.',
+        message: `Temporal rejection! Wrong solution (-${damage} Health, -10s). Check both Past and Future clues.`,
       });
 
       const activeRunId = runIdRef.current;
@@ -682,11 +869,22 @@ export function App() {
         health: nextHealth,
         energy,
         score: nextScore,
+        sessionMemory: updatedMem,
       });
       if (runIdRef.current !== activeRunId) return;
       appendNarrative('AI Game Master', reaction.message, 'warning');
     },
-    [health, score, currentLevel, timeline, energy, recordDecision, appendNarrative],
+    [
+      difficultyProfile.wrongAttemptDamage,
+      health,
+      score,
+      currentLevel,
+      timeline,
+      energy,
+      recordDecision,
+      appendNarrative,
+      updateSessionMemory,
+    ],
   );
 
   const handleSubmitCode = useCallback(
@@ -756,13 +954,19 @@ export function App() {
       const activeRunId = runIdRef.current;
 
       if (hit) {
-        audioEngine.playSuccess();
+        audioEngine.playBossHit();
+        flashBossFx('hit');
         const nextRings = bossRingsRemaining - 1;
         const nextScore = score + 350;
         const nextEnergy = Math.min(100, energy + 20);
         setBossRingsRemaining(nextRings);
         setScore(nextScore);
         setEnergy(nextEnergy);
+
+        const updatedMem = updateSessionMemory((prev) => ({
+          ...prev,
+          bossHits: prev.bossHits + 1,
+        }));
 
         recordDecision(
           'The Paradox',
@@ -779,11 +983,18 @@ export function App() {
           energy: nextEnergy,
           score: nextScore,
           recentDecisions: decisions.slice(-4).map((d) => `${d.levelLabel}: ${d.summary}`),
+          sessionMemory: updatedMem,
         });
 
         if (runIdRef.current !== activeRunId) return;
         setBossNarrative(aiReply.message);
         setParadoxTaunt(aiReply.paradoxTaunt);
+        setParadoxMood(aiReply.paradoxMood);
+        setObservedTrait(aiReply.observedTrait);
+        updateSessionMemory((prev) => ({
+          ...prev,
+          paradoxSeenLines: [...prev.paradoxSeenLines.slice(-4), aiReply.paradoxTaunt],
+        }));
 
         if (nextRings > 0) {
           setBossPhase((prev) => (prev < 3 ? ((prev + 1) as 1 | 2 | 3) : 3));
@@ -791,7 +1002,8 @@ export function App() {
           setBossDefeated(true);
         }
       } else {
-        audioEngine.playError();
+        audioEngine.playBossBacklash();
+        flashBossFx('backlash');
         const nextHealth = Math.max(0, health - 20);
         const nextScore = Math.max(0, score - 75);
         setHealth(nextHealth);
@@ -800,6 +1012,13 @@ export function App() {
         const reason = !isCorrectKey
           ? `${keyFragmentName} did not match ${phaseSpec.attackTitle}`
           : `Right clue, but deployed in ${timeline} instead of ${phaseSpec.requiredTimeline}`;
+
+        const updatedMem = updateSessionMemory((prev) => ({
+          ...prev,
+          bossMisses: prev.bossMisses + 1,
+          mistakes: prev.mistakes + 1,
+          recentMistakes: [...prev.recentMistakes.slice(-4), `Boss: ${reason}`],
+        }));
 
         recordDecision('The Paradox', `Counter failed (${reason})`, '-20 HP · -75 PTS');
 
@@ -812,11 +1031,18 @@ export function App() {
           energy,
           score: nextScore,
           recentDecisions: decisions.slice(-4).map((d) => `${d.levelLabel}: ${d.summary}`),
+          sessionMemory: updatedMem,
         });
 
         if (runIdRef.current !== activeRunId) return;
         setBossNarrative(`${aiReply.message} (${reason}.)`);
         setParadoxTaunt(aiReply.paradoxTaunt);
+        setParadoxMood(aiReply.paradoxMood);
+        setObservedTrait(aiReply.observedTrait);
+        updateSessionMemory((prev) => ({
+          ...prev,
+          paradoxSeenLines: [...prev.paradoxSeenLines.slice(-4), aiReply.paradoxTaunt],
+        }));
       }
 
       setIsBossBusy(false);
@@ -831,6 +1057,8 @@ export function App() {
       health,
       decisions,
       recordDecision,
+      flashBossFx,
+      updateSessionMemory,
     ],
   );
 
@@ -925,6 +1153,7 @@ export function App() {
                   causalFlags={causalFlags}
                   energy={energy}
                   isRequestingHint={isRequestingHint}
+                  difficultyProfile={difficultyProfile}
                   feedback={puzzleFeedback}
                   onRequestHint={handleRequestHint}
                   onSubmitCode={handleSubmitCode}
@@ -953,6 +1182,11 @@ export function App() {
                 ringsRemaining={bossRingsRemaining}
                 paradoxTaunt={paradoxTaunt}
                 bossNarrative={bossNarrative}
+                paradoxMood={paradoxMood}
+                observedTrait={observedTrait}
+                bossFx={bossFx}
+                bossHits={sessionMemory.bossHits}
+                bossMisses={sessionMemory.bossMisses}
                 energy={energy}
                 isBusy={isBossBusy}
                 onShiftTimeline={handleShiftTimeline}
@@ -974,6 +1208,9 @@ export function App() {
           puzzlesSolved={puzzlesSolved}
           bossDefeated={bossDefeated}
           decisions={decisions}
+          difficultyTier={difficultyProfile.tier}
+          mistakesCount={sessionMemory.mistakes}
+          shiftsCount={sessionMemory.shiftsCount}
           onPlayAgain={startNewRun}
         />
       )}

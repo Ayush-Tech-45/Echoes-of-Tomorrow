@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Lightbulb, Send, Delete, RotateCcw, CheckCircle2, AlertTriangle } from 'lucide-react';
-import type { LevelConfig } from '../types/game';
+import type { DifficultyProfile, LevelConfig } from '../types/game';
 import { HINT_ENERGY_COST } from '../data/gameData';
 
 interface PuzzleConsoleProps {
@@ -8,6 +8,7 @@ interface PuzzleConsoleProps {
   causalFlags: string[];
   energy: number;
   isRequestingHint: boolean;
+  difficultyProfile?: DifficultyProfile;
   feedback: { type: 'error' | 'success' | 'info'; message: string } | null;
   onRequestHint: () => void;
   onSubmitCode: (code: string) => void;
@@ -22,6 +23,7 @@ export const PuzzleConsole: React.FC<PuzzleConsoleProps> = ({
   causalFlags,
   energy,
   isRequestingHint,
+  difficultyProfile,
   feedback,
   onRequestHint,
   onSubmitCode,
@@ -40,6 +42,13 @@ export const PuzzleConsole: React.FC<PuzzleConsoleProps> = ({
   }, [level.id]);
 
   const pastAnchorReady = causalFlags.includes(level.requiredCausalFlag);
+  const activeHintCost = difficultyProfile?.hintEnergyCost ?? HINT_ENERGY_COST;
+  const difficultyLabel =
+    difficultyProfile?.tier === 'forgiving'
+      ? 'Adaptive · Forgiving'
+      : difficultyProfile?.tier === 'intense'
+        ? 'Adaptive · Intense'
+        : 'Adaptive · Calibrated';
 
   const handleDigit = (digit: string) => {
     if (code.length < 4) {
@@ -66,6 +75,19 @@ export const PuzzleConsole: React.FC<PuzzleConsoleProps> = ({
         <div>
           <p className="text-xs font-medium text-cyan-300">
             Level {level.id} Puzzle · {level.sectorName}
+            <span aria-hidden="true" className="mx-1.5 text-slate-600">·</span>
+            <span
+              className={
+                difficultyProfile?.tier === 'intense'
+                  ? 'text-rose-300'
+                  : difficultyProfile?.tier === 'forgiving'
+                    ? 'text-emerald-300'
+                    : 'text-slate-400'
+              }
+              title={difficultyProfile?.reason}
+            >
+              {difficultyLabel}
+            </span>
           </p>
           <h2 className="mt-0.5 text-lg font-bold text-white">{level.puzzleTitle}</h2>
         </div>
@@ -73,11 +95,11 @@ export const PuzzleConsole: React.FC<PuzzleConsoleProps> = ({
         <button
           type="button"
           onClick={onRequestHint}
-          disabled={isRequestingHint || energy < HINT_ENERGY_COST}
+          disabled={isRequestingHint || energy < activeHintCost}
           className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/40 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 transition-colors hover:bg-violet-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
         >
           <Lightbulb className="h-3.5 w-3.5" />
-          <span>{isRequestingHint ? 'Analyzing...' : `AI Hint (-${HINT_ENERGY_COST} Energy)`}</span>
+          <span>{isRequestingHint ? 'Analyzing...' : `AI Hint (-${activeHintCost} Energy)`}</span>
         </button>
       </div>
 

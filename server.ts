@@ -454,6 +454,59 @@ app.get('/api/ai/status', async (req, res) => {
   res.json({ ...lastStatus, cerebrasConfigured: true });
 });
 
+function sanitizeSessionMemory(raw: unknown) {
+  const obj = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+  return {
+    mistakes: clampNumber(obj.mistakes, 0, 50, 0),
+    hintsUsed: clampNumber(obj.hintsUsed, 0, 50, 0),
+    shiftsCount: clampNumber(obj.shiftsCount, 0, 200, 0),
+    puzzlesSolved: clampNumber(obj.puzzlesSolved, 0, 4, 0),
+    riskyChoices: clampNumber(obj.riskyChoices, 0, 20, 0),
+    safeChoices: clampNumber(obj.safeChoices, 0, 20, 0),
+    causalActions: sanitizeStringArray(obj.causalActions, 6, 80),
+    recentMistakes: sanitizeStringArray(obj.recentMistakes, 5, 90),
+    solvedPuzzles: sanitizeStringArray(obj.solvedPuzzles, 4, 80),
+    recentDecisions: sanitizeStringArray(obj.recentDecisions, 6, 95),
+    bossHits: clampNumber(obj.bossHits, 0, 10, 0),
+    bossMisses: clampNumber(obj.bossMisses, 0, 20, 0),
+    paradoxSeenLines: sanitizeStringArray(obj.paradoxSeenLines, 5, 110),
+  };
+}
+
+function formatMemorySummary(mem: ReturnType<typeof sanitizeSessionMemory>): string {
+  const style =
+    mem.riskyChoices > mem.safeChoices
+      ? 'bold risk-taker'
+      : mem.safeChoices > mem.riskyChoices
+        ? 'cautious tactician'
+        : 'balanced analyst';
+  const parts = [
+    `Playstyle: ${style}`,
+    `Solved: ${mem.puzzlesSolved}/3`,
+    `Mistakes: ${mem.mistakes}`,
+    `Hints: ${mem.hintsUsed}`,
+    `Shifts: ${mem.shiftsCount}`,
+  ];
+  if (mem.causalActions.length) parts.push(`Past changes: ${mem.causalActions.join(', ')}`);
+  if (mem.recentMistakes.length) parts.push(`Recent mistakes: ${mem.recentMistakes.join('; ')}`);
+  if (mem.recentDecisions.length) parts.push(`Decisions: ${mem.recentDecisions.join('; ')}`);
+  return parts.join(' | ');
+}
+
+function computeBaselineDifficulty(
+  mem: ReturnType<typeof sanitizeSessionMemory>,
+  health: number,
+  levelId: number,
+): 'forgiving' | 'standard' | 'intense' {
+  if (mem.mistakes >= 2 || health <= 45 || mem.hintsUsed >= 2) {
+    return 'forgiving';
+  }
+  if (levelId >= 2 && mem.mistakes === 0 && mem.hintsUsed === 0 && health >= 80) {
+    return 'intense';
+  }
+  return 'standard';
+}
+
 app.post('/api/ai/mission', async (req, res) => {
   if (!checkRateLimit(req, res)) return;
 
@@ -464,22 +517,50 @@ app.post('/api/ai/mission', async (req, res) => {
   const previousDecisions = sanitizeStringArray(req.body?.previousDecisions, 6, 90);
   const score = clampNumber(req.body?.score, 0, 99999, 0);
   const health = clampNumber(req.body?.health, 0, 100, 100);
+  const memory = sanitizeSessionMemory(req.body?.sessionMemory);
+  const baselineDifficulty = computeBaselineDifficulty(memory, health, levelId);
+  const memoryText = formatMemorySummary(memory);
 
   const systemPrompt =
-    'You are the concise, atmospheric AI Game Master for ECHOES OF TOMORROW, a dark sci-fi time-manipulation puzzle adventure set in an abandoned city split between Past (2089) and Future (2247). Keep every field crisp, vivid, and short for low latency.';
+    'You are the concise, atmospheric, memory-aware AI Game Master for ECHOES OF TOMORROW, a dark sci-fi time-manipulation puzzle adventure set in an abandoned city split between Past (2089) and Future (2247). Reference the player’s actual history when relevant and calibrate difficulty to their performance. Keep every field crisp and short.';
 
   const userPrompt = `Generate a mission briefing for Level ${levelId}: "${levelName}".
 Current timeline: ${timeline}. Player health: ${health}/100, score: ${score}.
 Objective: ${objective}.
+Player session memory: ${memoryText}.
 Recent player choices: ${previousDecisions.length ? previousDecisions.join('; ') : 'Just arrived in the abandoned city.'}
+Suggested adaptive difficulty baseline: ${baselineDifficulty}.
 Return JSON with keys:
 - "title": 3-5 word evocative title
-- "briefing": 2 concise sentences setting the scene and linking Past actions to Future consequences
+- "briefing": 2 concise sentences setting the scene, linking Past actions to Future consequences, and subtly acknowledging player history
 - "transmission": 1 short intercepted quote (under 18 words)
-- "anomalyModifier": 1 short tactical warning (under 14 words)`;
+- "anomalyModifier": 1 short tactical warning (under 14 words)
+- "recommendedDifficulty": "forgiving" | "standard" | "intense"
+- "difficultyReason": 1 short phrase (under 12 words) explaining why difficulty tuned this way
+- "timerDeltaSeconds": integer between -15 and 25 (positive if player needs breathing room, negative/0 if thriving)`;
 
-  const result = await callCerebrasJson<MissionPayload>(systemPrompt, userPrompt, 210);
+  const result = await callCerebrasJson<
+    MissionPayload & {
+      recommendedDifficulty?: string;
+      difficultyReason?: string;
+      timerDeltaSeconds?: number;
+    }
+  >(systemPrompt, userPrompt, 260);
   const fallback = FALLBACK_MISSIONS[levelId] ?? FALLBACK_MISSIONS[1];
+
+  const validDifficulties = new Set(['forgiving', 'standard', 'intense']);
+  const recommendedDifficulty =
+    typeof result.data?.recommendedDifficulty === 'string' &&
+    validDifficulties.has(result.data.recommendedDifficulty)
+      ? (result.data.recommendedDifficulty as 'forgiving' | 'standard' | 'intense')
+      : baselineDifficulty;
+
+  const fallbackDiffReason =
+    recommendedDifficulty === 'forgiving'
+      ? 'Stabilizing rift pressure after recent anomalies.'
+      : recommendedDifficulty === 'intense'
+        ? 'Flawless run detected — raising temporal stakes.'
+        : 'Balanced timeline pressure calibrated to your pace.';
 
   const payload: MissionPayload = {
     title: sanitizeText(result.data?.title, 70) || fallback.title,
@@ -490,6 +571,14 @@ Return JSON with keys:
 
   res.json({
     ...payload,
+    recommendedDifficulty,
+    difficultyReason: sanitizeText(result.data?.difficultyReason, 100) || fallbackDiffReason,
+    timerDeltaSeconds: clampNumber(
+      result.data?.timerDeltaSeconds,
+      -15,
+      25,
+      recommendedDifficulty === 'forgiving' ? 15 : recommendedDifficulty === 'intense' ? -10 : 0,
+    ),
     aiPowered: Boolean(result.modelUsed),
     modelUsed: result.modelUsed ?? 'fallback-engine',
     latencyMs: result.latencyMs,
@@ -517,22 +606,25 @@ app.post('/api/ai/response', async (req, res) => {
   const energy = clampNumber(req.body?.energy, 0, 100, 100);
   const score = clampNumber(req.body?.score, 0, 99999, 0);
   const bossPhase = clampNumber(req.body?.bossPhase, 1, 3, 1);
+  const memory = sanitizeSessionMemory(req.body?.sessionMemory);
+  const memorySummary = formatMemorySummary(memory);
 
   const baseSystem =
-    'You are the concise AI Game Master for ECHOES OF TOMORROW (Past 2089 vs Future 2247). Keep outputs sharp, atmospheric, under 35 words per text field, and strictly grounded in the game state.';
+    'You are the concise, memory-aware AI Game Master for ECHOES OF TOMORROW (Past 2089 vs Future 2247). Keep outputs sharp, atmospheric, under 35 words per text field, unpredictable, and grounded in the player’s actual history.';
 
   if (actionType === 'hint') {
     const userPrompt = `Player requests a contextual hint on Level ${levelId} while in ${timeline}.
 Puzzle goal: ${puzzlePrompt}
 Clues already discovered: ${discoveredClues.length ? discoveredClues.join(' | ') : 'None yet'}
 Unfound leads: ${missingClueHints.length ? missingClueHints.join(' | ') : 'All clues collected — ready to synthesize solution.'}
-Give ONE sharp, non-spoiling deduction hint guiding their next step without giving away the raw answer.
+Player memory: ${memorySummary}.
+Give ONE sharp, non-spoiling deduction hint adapted to how many mistakes (${memory.mistakes}) and hints (${memory.hintsUsed}) they have used.
 Return JSON: { "message": string, "focusTimeline": "PAST" | "FUTURE" }`;
 
     const result = await callCerebrasJson<{ message?: string; focusTimeline?: string }>(
       baseSystem,
       userPrompt,
-      150,
+      160,
     );
 
     const fallbackMsg =
@@ -561,6 +653,7 @@ Return JSON: { "message": string, "focusTimeline": "PAST" | "FUTURE" }`;
   if (actionType === 'event') {
     const userPrompt = `Trigger an unexpected temporal story anomaly on Level ${levelId} in the ${timeline} timeline.
 Player status: Health ${health}, Energy ${energy}, Score ${score}. Context: ${detail || 'Exploring sector'}.
+Session memory: ${memorySummary}.
 Create a tense micro-dilemma with 2 distinct tactical choices (one riskier/higher upside, one safer).
 Return JSON:
 {
@@ -576,7 +669,7 @@ Return JSON:
       title?: string;
       description?: string;
       choices?: Array<{ id?: string; label?: string; risk?: string }>;
-    }>(baseSystem, userPrompt, 210);
+    }>(baseSystem, userPrompt, 220);
 
     const fallbackEvent = FALLBACK_EVENTS[levelId] ?? FALLBACK_EVENTS[1];
     const parsedChoices =
@@ -610,7 +703,7 @@ Return JSON:
   if (actionType === 'event_choice') {
     const isRisky = detail.toLowerCase().includes('[choice:a]');
     const userPrompt = `The player resolved a temporal anomaly on Level ${levelId} (${timeline}): ${detail}.
-Current Health ${health}, Energy ${energy}.
+Current Health ${health}, Energy ${energy}. Session memory: ${memorySummary}.
 Decide the dramatic narrative outcome and balanced numeric deltas.
 Return JSON:
 {
@@ -629,7 +722,7 @@ Return JSON:
       scoreDelta?: number;
       timeDelta?: number;
       consequenceTag?: string;
-    }>(baseSystem, userPrompt, 180);
+    }>(baseSystem, userPrompt, 190);
 
     const luckyRoll = (score + energy + levelId) % 3 !== 0;
     const fallbackOutcome = isRisky
@@ -679,37 +772,71 @@ Return JSON:
 
   if (actionType === 'boss_turn') {
     const recentDecisions = sanitizeStringArray(req.body?.recentDecisions, 5, 90);
-    const userPrompt = `Final Boss Battle against THE PARADOX (Phase ${bossPhase}/3) in ${timeline}.
+    const avoidedLines = memory.paradoxSeenLines.join(' | ');
+    const userPrompt = `You are voicing THE PARADOX, an enigmatic, memory-aware cosmic AI entity inside the obsidian quantum cathedral (Phase ${bossPhase}/3, current era: ${timeline}).
 Player action: ${detail}. Hit landed: ${success ? 'YES, shattered a Paradox ring' : 'NO, triggered temporal backlash'}.
-Player Health: ${health}, Energy: ${energy}.
-Player's earlier choices: ${recentDecisions.length ? recentDecisions.join('; ') : 'Entered the cathedral directly.'}
+Player Health: ${health}/100, Energy: ${energy}/100, Boss Hits: ${memory.bossHits}, Boss Misses: ${memory.bossMisses}.
+Complete player session memory: ${memorySummary}.
+Specific recent decisions: ${recentDecisions.length ? recentDecisions.join('; ') : 'Entered the cathedral directly.'}
+Avoid repeating these previous taunts: ${avoidedLines || 'None yet'}.
+Choose THE PARADOX's emotional/tactical stance based on player behavior (e.g., if zero mistakes -> intrigued or desperate; if multiple mistakes -> mocking or calculating; if last ring -> enraged or desperate).
 Return JSON:
 {
-  "message": "1-2 vivid sentences describing the clash inside the quantum cathedral",
-  "paradoxTaunt": "1 chilling sentence spoken directly by THE PARADOX referencing the player's action or history (under 18 words)"
+  "message": "1-2 vivid cinematic sentences describing the clash inside the quantum cathedral",
+  "paradoxTaunt": "1 chilling, mysterious, unpredictable sentence spoken directly by THE PARADOX referencing something SPECIFIC the player did earlier (under 20 words)",
+  "paradoxMood": "mocking" | "calculating" | "intrigued" | "desperate" | "enraged",
+  "observedTrait": "3-5 word phrase describing what THE PARADOX noticed about the player (e.g. 'Relentless precision', 'Reckless under pressure')"
 }`;
 
-    const result = await callCerebrasJson<{ message?: string; paradoxTaunt?: string }>(
-      baseSystem,
-      userPrompt,
-      180,
-    );
+    const result = await callCerebrasJson<{
+      message?: string;
+      paradoxTaunt?: string;
+      paradoxMood?: string;
+      observedTrait?: string;
+    }>(baseSystem, userPrompt, 230);
+
+    const validMoods = new Set(['mocking', 'calculating', 'intrigued', 'desperate', 'enraged']);
+    const fallbackMood =
+      bossPhase >= 3 && success
+        ? 'desperate'
+        : success
+          ? memory.mistakes === 0
+            ? 'intrigued'
+            : 'enraged'
+          : memory.bossMisses >= 1
+            ? 'mocking'
+            : 'calculating';
+
+    const paradoxMood =
+      typeof result.data?.paradoxMood === 'string' && validMoods.has(result.data.paradoxMood)
+        ? result.data.paradoxMood
+        : fallbackMood;
 
     const fallbackBoss = success
       ? {
           message:
             'Your cross-timeline evidence tears through the singularity ring, showering the obsidian floor in violet sparks.',
-          paradoxTaunt: '"Impossible—you remembered what the city chose to forget."',
+          paradoxTaunt:
+            memory.mistakes === 0
+              ? '"Flawless so far... fascinating. How long before tomorrow breaks your nerve?"'
+              : '"Impossible—you still carry the switches you flipped in 2089."',
+          observedTrait: memory.mistakes === 0 ? 'Unbroken temporal precision' : 'Resilient after setbacks',
         }
       : {
           message:
             'The Paradox bends your countermeasure backward through time, slamming your suit with a wave of fracture energy.',
-          paradoxTaunt: '"Wrong era, wrong memory. Every mistake feeds my loop."',
+          paradoxTaunt:
+            memory.mistakes > 0
+              ? '"Another mistake added to your archive. You hesitate just like the architects did."'
+              : '"Wrong era, wrong memory. Every fracture feeds my loop."',
+          observedTrait: memory.riskyChoices > memory.safeChoices ? 'Gambling with causality' : 'Mistimed era shift',
         };
 
     res.json({
-      message: sanitizeText(result.data?.message, 240) || fallbackBoss.message,
-      paradoxTaunt: sanitizeText(result.data?.paradoxTaunt, 160) || fallbackBoss.paradoxTaunt,
+      message: sanitizeText(result.data?.message, 250) || fallbackBoss.message,
+      paradoxTaunt: sanitizeText(result.data?.paradoxTaunt, 175) || fallbackBoss.paradoxTaunt,
+      paradoxMood,
+      observedTrait: sanitizeText(result.data?.observedTrait, 60) || fallbackBoss.observedTrait,
       aiPowered: Boolean(result.modelUsed),
       modelUsed: result.modelUsed ?? 'fallback-engine',
       latencyMs: result.latencyMs,
@@ -721,13 +848,13 @@ Return JSON:
   // Default: 'reaction'
   const userPrompt = `React in 1-2 short atmospheric sentences to this player action on Level ${levelId} (${timeline}):
 Action: ${detail}. Outcome: ${success === true ? 'Success' : success === false ? 'Failure/Consequence' : 'Discovery'}.
-Health: ${health}, Energy: ${energy}.
+Health: ${health}, Energy: ${energy}. Session memory: ${memorySummary}.
 Return JSON: { "message": string, "tone": "positive" | "warning" | "neutral" | "paradox" }`;
 
   const result = await callCerebrasJson<{ message?: string; tone?: string }>(
     baseSystem,
     userPrompt,
-    130,
+    140,
   );
 
   const fallbackMessage =
@@ -772,17 +899,19 @@ app.post('/api/ai/ending', async (req, res) => {
   const discoveredCluesCount = clampNumber(req.body?.discoveredCluesCount, 0, 30, 0);
   const health = clampNumber(req.body?.health, 0, 100, 0);
   const decisions = sanitizeStringArray(req.body?.decisions, 8, 100);
+  const memory = sanitizeSessionMemory(req.body?.sessionMemory);
 
   const systemPrompt =
-    'You are the cinematic narrator concluding ECHOES OF TOMORROW. Write an unforgettable, tight sci-fi ending reflecting the player’s actual journey.';
+    'You are the cinematic narrator concluding ECHOES OF TOMORROW. Write an unforgettable, tight sci-fi ending reflecting the player’s actual journey, mistakes, courage, and choices.';
 
   const userPrompt = `Generate the closing epilogue for ending: "${endingType}".
 Player metrics: Score ${score}, Time Survived ${timeSurvived}s, Puzzles Solved ${puzzlesSolved}/3, Clues Uncovered ${discoveredCluesCount}, Final Health ${health}/100.
+Session memory: ${formatMemorySummary(memory)}.
 Key choices made: ${decisions.length ? decisions.join('; ') : 'Navigated the fractured city.'}
 Return JSON:
 {
   "headline": "3-6 word cinematic ending subtitle",
-  "epilogue": "3 vivid sentences tying their exact choices and survival into the fate of 2089 and 2247.",
+  "epilogue": "3 vivid sentences tying their exact choices, mistakes or precision, and survival into the fate of 2089 and 2247.",
   "echoQuote": "One haunting closing aphorism under 16 words."
 }`;
 
@@ -790,7 +919,7 @@ Return JSON:
     headline?: string;
     epilogue?: string;
     echoQuote?: string;
-  }>(systemPrompt, userPrompt, 240);
+  }>(systemPrompt, userPrompt, 260);
 
   const fallbackEndings: Record<
     string,
