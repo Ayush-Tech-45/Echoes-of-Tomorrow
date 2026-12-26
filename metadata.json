@@ -1,0 +1,6 @@
+{
+  "name": "Echoes of Tomorrow",
+  "description": "The future remembers what you change in the past. A futuristic reality-manipulation puzzle adventure powered by Cerebras AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
